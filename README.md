@@ -1,7 +1,8 @@
 # Cloudy API
 
-On-demand YouTube download service (MP4 720p, MP4 1080p, MP3) and a
-lyrics-to-PowerPoint converter for the Cloudy Nuxt app on Vercel. Built with FastAPI +
+On-demand YouTube download service (MP4 720p, MP4 1080p, MP3), a lyrics extractor
+for Letras.com song links and a lyrics-to-PowerPoint converter for the Cloudy Nuxt
+app on Vercel. Built with FastAPI +
 [pytubefix](https://github.com/JuanBindez/pytubefix), deployed as a Docker web service
 on Railway.
 
@@ -45,6 +46,7 @@ For the Nuxt side, see [NUXT_INTEGRATION.md](NUXT_INTEGRATION.md).
 | GET | `/api/jobs/{job_id}` | `status` (`queued\|running\|zipping\|done\|failed\|expired`), `progress`, `items[]`, and once done `download_url`, `filename`, `size_bytes`, `expires_at`. |
 | GET | `/api/jobs/{job_id}/file?exp=…&sig=…` | Streams the file as an attachment. Signature-verified, no API key. `403` bad/expired link, `410` file expired. |
 | DELETE | `/api/jobs/{job_id}` | Cancel / clean up early. `204`. |
+| POST | `/api/lyrics/extract` | `{url}` (a Letras song link) → `{provider, source_url, title, artist, lyrics, stanzas}` (synchronous). See [Lyrics extraction](#lyrics-extraction). |
 | POST | `/api/lyrics/pptx` | `{html, title?, font_color?}` → the `.pptx` itself (synchronous). See [Lyrics to PowerPoint](#lyrics-to-powerpoint). |
 | POST | `/api/lyrics/pptx/batch` | `{items: [1..3 × {html, title?, font_color?}]}` → a `.zip` of `.pptx` files + `manifest.json` (synchronous, sequential). See [Batch](#batch-several-songs-in-one-zip). |
 
@@ -98,6 +100,9 @@ Copy `.env.example` to `.env`.
 | `MAX_QUEUE` | `20` | Waiting jobs before `429`. |
 | `MAX_BATCH` | `10` | |
 | `MAX_LYRICS_BATCH` | `3` | Songs per `POST /api/lyrics/pptx/batch`; more → `422 batch_too_large`. |
+| `LYRICS_FETCH_TIMEOUT_SECONDS` | `20` | One deadline for a whole `POST /api/lyrics/extract` retrieval (waiting for a slot, DNS, redirects, body); past it → `504 upstream_timeout`. |
+| `LYRICS_FETCH_MAX_BYTES` | `2097152` | Largest Letras page accepted, after decompression; larger → `502 upstream_invalid_response`. |
+| `LYRICS_EXTRACT_CONCURRENCY` | `2` | Letras pages fetched at once; further requests wait inside the deadline. |
 | `MAX_DURATION_SECONDS` | `1800` | |
 | `FILE_TTL_MINUTES` | `30` | Files deleted after this; the record answers `expired` for another TTL. |
 | `SIGNED_URL_TTL_SECONDS` | `600` | |
@@ -153,7 +158,8 @@ Interactive docs are served by [Scalar](https://scalar.com) at `/docs` (Swagger 
 and ReDoc are disabled). The raw spec is at `/openapi.json`. The docs include the
 download flow, every route's error codes (`ErrorResponse`, `VideosRejectedResponse`)
 and stable operation ids (`get_video`, `create_job`, `get_job`, `delete_job`,
-`download_file`, `create_lyrics_pptx`, `create_lyrics_pptx_batch`, `healthz`) for
+`download_file`, `extract_lyrics`, `create_lyrics_pptx`, `create_lyrics_pptx_batch`,
+`healthz`) for
 client generators. `X-API-Key` is pre-selected in **Test Request**; type the key there
 before trying requests.
 
@@ -169,12 +175,106 @@ bun run coverage:html   # same, plus an HTML report in htmlcov/
   the pytubefix engine (wired in via `create_app(settings, downloader=...)`), a
   `FakeYouTubeApi` for the Data API, and a `FakeChain` standing in for the LLM
   (`LyricsArranger(settings, chain=...)`). `test_pytubefix_downloader.py` fakes
-  pytubefix's `YouTube` object and the ffmpeg runner.
+  pytubefix's `YouTube` object and the ffmpeg runner. `test_routes_lyrics_extract.py`
+  stands in for Letras with an `httpx.MockTransport` and a fake DNS resolver
+  (`LyricsExtractor(settings, transport=..., resolver=...)`); its pages are synthetic,
+  never real lyrics.
 - Every test gets its own `tmp_path` as `WORK_DIR`; clocks and the cleanup sleep
   are injected, so no test waits on real time.
 - Coverage is line + branch, configured in `pyproject.toml`. The run fails below 90%.
 - CI (`.github/workflows/ci.yml`) runs `uv sync --locked` and `uv run pytest` on every
   push and PR and uploads `coverage.xml`.
+
+## Lyrics extraction
+
+`POST /api/lyrics/extract` fetches a Letras.com song page and returns its original
+lyrics as structured text. The caller sends only the link; the page's HTML and the
+selectors stay in this service.
+
+```bash
+curl -H "X-API-Key: change-me" -H 'content-type: application/json' \
+  -d '{"url": "https://www.letras.com/<artist>/<song>/"}' \
+  http://localhost:8000/api/lyrics/extract
+```
+
+```json
+{
+  "provider": "letras",
+  "source_url": "https://www.letras.com/example-artist/example-song/",
+  "title": "Example song",
+  "artist": "Example artist",
+  "lyrics": "First line\nSecond line\n\nThird line\nFourth line",
+  "stanzas": [["First line", "Second line"], ["Third line", "Fourth line"]]
+}
+```
+
+- `stanzas` is never empty; `lyrics` is exactly the stanzas joined (`\n` between
+  lines, a blank line between stanzas). No HTML is returned.
+- `title` and `artist` are `null` when the page doesn't state them; nothing is guessed
+  from the URL.
+- `source_url` is the address the page was finally served from. It is always the
+  requested song (see redirects below).
+
+> Before using this against the live site, check Letras.com's terms and the
+> permissions that apply to retrieving and showing lyrics. The parser was written
+> from recorded page fixtures and has **not** been verified against the live site or
+> from Railway. A restriction, challenge or rate limit is reported as an error; it is
+> never worked around or retried.
+
+**Which links are fetched.** Only `https`, host exactly `letras.com` or
+`www.letras.com`, default port, no credentials, and a path of exactly two
+`[a-z0-9-]` segments (`/<artist>/<song>`, any case, optional trailing slash). Query
+and fragment are dropped. The request is rebuilt from those validated parts; the
+caller's string is never passed to the HTTP client.
+
+**How the fetch is kept safe** (`services/safe_fetch.py`):
+
+- The host is resolved by this service and **every** address must be public (no
+  private, loopback, link-local, CGNAT, reserved, multicast, IPv4-mapped or tunnelled
+  ranges), otherwise `403 disallowed_destination`. The connection then goes to that
+  exact address, with TLS SNI and certificate verification for the hostname, so a
+  second DNS answer can't redirect it (DNS rebinding).
+- Proxy variables from the environment are ignored (`trust_env=False`): a proxy would
+  move the connection away from the address that was checked. `PYTUBEFIX_PROXY` does
+  not apply here.
+- Redirects are followed by hand, at most 3, and only to the **same song** on an
+  allowed host (`letras.com` → `www.letras.com`, a trailing slash). Each hop is
+  validated and resolved again. Letras answers a missing song by redirecting to a
+  different page: that is `404 song_not_found`, and the other page is not fetched.
+- The body is streamed and cut off at `LYRICS_FETCH_MAX_BYTES` (decompressed); only
+  `text/html` is accepted. One deadline, `LYRICS_FETCH_TIMEOUT_SECONDS`, covers the
+  whole retrieval. At most `LYRICS_EXTRACT_CONCURRENCY` pages are fetched at once.
+
+**How the page is read** (`services/letras.py`): the `.lyric-original` container
+only (so a translation is left out); each `<p>` is a stanza and each `<br>` a line;
+inline markup stays on its line; text is NFC-normalized with whitespace tidied and
+nothing else changed. There is **no** whole-page fallback: a page without that
+container has no lyrics. Title comes from the `<h1>`, artist from `.title-secondary`,
+both falling back to a `<title>` shaped `TITLE - Artist - LETRAS.COM`.
+
+Errors use the usual envelope, `{"detail": {"code": "...", "message": "..."}}`.
+Messages are fixed strings: nothing from the upstream page appears in them.
+
+| Status | `code` | When |
+|---|---|---|
+| 401 | `unauthorized` | Missing or wrong `X-API-Key`. |
+| 403 | `disallowed_destination` | Not `https`, a port or credentials in the link, or the host resolves to a non-public address. |
+| 404 | `song_not_found` | Letras answered 404/410, or redirected to another page. |
+| 413 | `request_too_large` | Body over `MAX_REQUEST_BYTES`. |
+| 422 | `invalid_url` | Not a URL, or not a song link. |
+| 422 | `unsupported_provider` | Any host other than `letras.com` / `www.letras.com`. |
+| 422 | `lyrics_not_found` | The page has no lyrics container, or it is empty (also what a challenge page served with `200` looks like). |
+| 422 | `lyrics_too_long` | More than 300 lines. |
+| 500 | `extraction_failed` | Unexpected failure in this service. |
+| 502 | `upstream_access_denied` | Letras answered 401/403/451. Not retried. |
+| 502 | `upstream_invalid_response` | Not HTML, too large, an unexpected status, or a redirect off Letras. |
+| 502 | `upstream_unavailable` | DNS or network failure, or a 5xx from Letras. |
+| 503 | `upstream_rate_limited` | Letras answered 429. `Retry-After` is passed on when given in seconds (capped at 3600). |
+| 504 | `upstream_timeout` | The deadline passed. |
+
+A malformed body (no `url`, not a string, empty, over 2048 characters) gets FastAPI's
+standard `422` list instead. Logs carry the provider, the outcome code and the
+duration; never the URL or the lyrics.
 
 ## Lyrics to PowerPoint
 

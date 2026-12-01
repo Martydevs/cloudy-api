@@ -4,9 +4,16 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 
-from ..deps import ArrangerDep
-from ..schemas import ErrorInfo, LyricsBatchRequest, LyricsRequest
+from ..deps import ArrangerDep, ExtractorDep
+from ..schemas import (
+    ErrorInfo,
+    ExtractedLyrics,
+    LyricsBatchRequest,
+    LyricsExtractRequest,
+    LyricsRequest,
+)
 from ..security import SettingsDep, require_api_key
+from ..services.lyrics_extractor import ExtractionError
 from ..services.lyrics_parser import LyricsError
 from ..services.lyrics_pptx import (
     LyricsPptx,
@@ -30,6 +37,55 @@ router = APIRouter(
         413: error("The body is larger than `MAX_REQUEST_BYTES` (`request_too_large`)."),
     },
 )
+
+
+@router.post(
+    "/extract",
+    summary="Extract lyrics from a Letras song link",
+    responses={
+        403: error(
+            "The link is not `https`, or has a port or credentials, or the host "
+            "resolves to a non-public address (`disallowed_destination`)."
+        ),
+        404: error(
+            "Letras has no such song (`song_not_found`): a 404, or a redirect to "
+            "a different page."
+        ),
+        422: error(
+            "`invalid_url` (not a song link), `unsupported_provider` (not letras.com), "
+            "`lyrics_not_found` (the page has no lyrics) or `lyrics_too_long` (more than "
+            "300 lines). A malformed body gets FastAPI's standard `422` list instead."
+        ),
+        500: error("Unexpected failure on our side (`extraction_failed`)."),
+        502: error(
+            "Letras refused the request (`upstream_access_denied`), could not be "
+            "reached (`upstream_unavailable`) or sent something unusable: not HTML, "
+            "too large, or a redirect elsewhere (`upstream_invalid_response`)."
+        ),
+        503: error(
+            "Letras is rate limiting (`upstream_rate_limited`). `Retry-After` is "
+            "passed on when Letras sends it in seconds."
+        ),
+        504: error("The page did not arrive in time (`upstream_timeout`)."),
+    },
+)
+async def extract_lyrics(body: LyricsExtractRequest, extractor: ExtractorDep) -> ExtractedLyrics:
+    """Fetch a Letras song page and return its original lyrics as text and as
+    stanzas, plus the title and artist when the page states them. No HTML is
+    returned.
+
+    Only `https://letras.com/<artist>/<song>` links (with or without `www.` and
+    the trailing slash) are fetched. `source_url` is where the page was finally
+    served from; it is always the requested song.
+    """
+    try:
+        return await extractor.extract(body.url)
+    except ExtractionError as exc:
+        raise HTTPException(
+            exc.status,
+            detail={"code": exc.code, "message": exc.message},
+            headers=exc.headers,
+        ) from exc
 
 
 @router.post(

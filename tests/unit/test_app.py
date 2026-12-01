@@ -152,10 +152,11 @@ def test_openapi_documents_api_key(client: TestClient) -> None:
         "/api/jobs",
         "/api/jobs/{job_id}",
         "/api/jobs/{job_id}/file",
+        "/api/lyrics/extract",
         "/api/lyrics/pptx",
         "/api/lyrics/pptx/batch",
     }
-    for path in ("/api/lyrics/pptx", "/api/lyrics/pptx/batch", "/api/jobs"):
+    for path in ("/api/lyrics/extract", "/api/lyrics/pptx", "/api/lyrics/pptx/batch", "/api/jobs"):
         assert spec["paths"][path]["post"]["security"] == [{"APIKeyHeader": []}]
     for path in ("/api/videos/{video_id}", "/api/jobs/{job_id}"):
         assert spec["paths"][path]["get"]["security"] == [{"APIKeyHeader": []}]
@@ -181,6 +182,7 @@ def test_openapi_describes_operations_for_the_docs(client: TestClient) -> None:
         "get_job",
         "delete_job",
         "download_file",
+        "extract_lyrics",
         "create_lyrics_pptx",
         "create_lyrics_pptx_batch",
     }

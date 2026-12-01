@@ -18,3 +18,9 @@ This project is deployed as a Docker web service on Railway (`railway.json`) to 
 - Nuxt-side contract: `NUXT_INTEGRATION.md`.
 - Video metadata (`GET /api/videos/{id}` and the job preflight) comes from the YouTube Data API v3
   (`services/youtube_api.py`) when `YOUTUBE_DATA_API_KEY` is set; otherwise pytubefix probes it itself.
+- `POST /api/lyrics/extract` fetches a Letras.com song page and returns lyrics as JSON:
+  `services/letras.py` (which links are songs, how the page reads), `services/safe_fetch.py`
+  (connection pinned to a verified public address; keep `trust_env=False` and manual redirects),
+  `services/lyrics_extractor.py` (orchestration and the error table). It must stay Letras-only and
+  never fall back to whole-page text. Selectors are unverified against the live site; plan and
+  open release gates: `cloudy-api-lyrics-implementation-plan.md`.

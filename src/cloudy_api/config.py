@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     # the request. Once spent, the remaining songs use the fallback grouping, so
     # the response returns before the caller (Vercel function / proxy) times out.
     lyrics_batch_deadline_seconds: float = Field(default=45, gt=0)
+    # POST /api/lyrics/extract: one deadline for the whole retrieval (queueing,
+    # DNS, redirects, body), the largest page accepted after decompression, and
+    # how many pages are fetched at once (the rest wait inside the deadline).
+    lyrics_fetch_timeout_seconds: float = Field(default=20, gt=0)
+    lyrics_fetch_max_bytes: int = Field(default=2 * 1024 * 1024, ge=1024)
+    lyrics_extract_concurrency: int = Field(default=2, ge=1)
     # Largest request body accepted, in bytes (413 above it). The default fits a
     # full lyrics batch of MAX_LYRICS_BATCH=3 large pages; raise it with the batch.
     max_request_bytes: int = Field(default=4 * 1024 * 1024, ge=1024)

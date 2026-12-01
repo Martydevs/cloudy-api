@@ -19,6 +19,7 @@ from .routers import jobs, lyrics, videos
 from .services.downloader import VideoDownloader
 from .services.jobs import JobManager
 from .services.lyrics_arranger import LyricsArranger
+from .services.lyrics_extractor import LyricsExtractor
 from .services.pytubefix_downloader import PytubefixDownloader
 from .services.youtube_api import YouTubeMetadata
 
@@ -28,8 +29,8 @@ log = logging.getLogger("cloudy_api")
 API_PREFIX = "/api"
 
 API_DESCRIPTION = """\
-On-demand YouTube downloads (MP4 720p/1080p, MP3) and lyrics-to-PowerPoint
-conversion for the Cloudy app.
+On-demand YouTube downloads (MP4 720p/1080p, MP3), lyrics extraction from
+Letras song links and lyrics-to-PowerPoint conversion for the Cloudy app.
 
 ## Authentication
 
@@ -49,6 +50,15 @@ browser.
 Jobs live in memory: a `404` on a known job means it expired or the service
 restarted; create it again.
 
+## Getting lyrics
+
+`POST /api/lyrics/extract` with `{"url": "https://www.letras.com/<artist>/<song>/"}`
+fetches the page and returns `title`, `artist`, `lyrics` (plain text) and
+`stanzas` (lists of lines). Only Letras song links are fetched. The call is
+synchronous and can take up to `LYRICS_FETCH_TIMEOUT_SECONDS` (20 s).
+`song_not_found` and `lyrics_not_found` are final; `upstream_*` errors may
+succeed later.
+
 ## Errors
 
 Errors are `{"detail": {"code": "...", "message": "..."}}`; branch on `code`.
@@ -67,7 +77,9 @@ OPENAPI_TAGS = [
     },
     {
         "name": "lyrics",
-        "description": "Lyrics HTML (Letras) to PowerPoint, synchronous.",
+        "description": (
+            "Lyrics from a Letras song link, and lyrics to PowerPoint. Synchronous."
+        ),
     },
     {"name": "health", "description": "Readiness probe (no API key)."},
 ]
@@ -138,6 +150,7 @@ def create_app(
     downloader: VideoDownloader | None = None,
     arranger: LyricsArranger | None = None,
     metadata: YouTubeMetadata | None = None,
+    extractor: LyricsExtractor | None = None,
 ) -> FastAPI:
     _configure_logging()
     settings = settings or get_settings()
@@ -159,6 +172,7 @@ def create_app(
     app.state.metadata = metadata or YouTubeMetadata(settings)
     app.state.job_manager = JobManager(settings, app.state.downloader)
     app.state.arranger = arranger or LyricsArranger(settings)
+    app.state.extractor = extractor or LyricsExtractor(settings)
 
     app.add_middleware(
         CORSMiddleware,

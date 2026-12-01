@@ -1,13 +1,14 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
 VIDEO_ID_PATTERN = r"^[A-Za-z0-9_-]{11}$"
 HEX_COLOR_PATTERN = r"^#?[0-9A-Fa-f]{6}$"
 MAX_LYRICS_HTML_CHARS = 500_000
 # Hard ceiling on items per lyrics batch; MAX_LYRICS_BATCH can only go lower.
 MAX_LYRICS_BATCH_ITEMS = 20
+MAX_LYRICS_URL_CHARS = 2048
 
 VideoId = Annotated[str, StringConstraints(pattern=VIDEO_ID_PATTERN)]
 
@@ -151,3 +152,48 @@ class LyricsBatchItemOut(BaseModel):
 
 class LyricsBatchManifest(BaseModel):
     items: list[LyricsBatchItemOut]
+
+
+class LyricsExtractRequest(BaseModel):
+    # Checked in the route, not here, so every rejected link gets the API's own
+    # error envelope with a stable code instead of FastAPI's validation list.
+    url: Annotated[
+        str,
+        Field(
+            min_length=1,
+            max_length=MAX_LYRICS_URL_CHARS,
+            description="A Letras song link: `https://www.letras.com/<artist>/<song>/`.",
+            examples=["https://www.letras.com/example-artist/example-song/"],
+        ),
+    ]
+
+
+class ExtractedLyrics(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "examples": [
+                {
+                    "provider": "letras",
+                    "source_url": "https://www.letras.com/example-artist/example-song/",
+                    "title": "Example song",
+                    "artist": "Example artist",
+                    "lyrics": "First line\nSecond line\n\nThird line\nFourth line",
+                    "stanzas": [["First line", "Second line"], ["Third line", "Fourth line"]],
+                }
+            ]
+        }
+    )
+
+    provider: Literal["letras"]
+    source_url: str = Field(
+        description="The address the page was finally served from, after redirects. "
+        "It is always the requested song: a redirect to another song is `song_not_found`."
+    )
+    title: str | None = Field(description="Null when the page doesn't state it.")
+    artist: str | None = Field(description="Null when the page doesn't state it.")
+    lyrics: str = Field(
+        description="Plain text: lines joined by `\\n`, stanzas separated by a blank line."
+    )
+    stanzas: list[list[str]] = Field(
+        description="The same lyrics as stanzas of lines, in page order. Never empty."
+    )
