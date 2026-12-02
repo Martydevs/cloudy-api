@@ -155,8 +155,9 @@ class LyricsBatchManifest(BaseModel):
 
 
 class LyricsExtractRequest(BaseModel):
-    # Checked in the route, not here, so every rejected link gets the API's own
-    # error envelope with a stable code instead of FastAPI's validation list.
+    # Only presence and length are checked here; whether it is a Letras song link
+    # is checked in the route, so every rejected link gets the API's own error
+    # envelope with a stable code instead of FastAPI's validation list.
     url: Annotated[
         str,
         Field(

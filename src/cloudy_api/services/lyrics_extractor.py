@@ -81,6 +81,16 @@ def _retry_after(page: FetchedPage) -> int | None:
     return min(int(value), MAX_RETRY_AFTER_SECONDS)
 
 
+def _cause(exc: BaseException) -> str | None:
+    """Class name of the lowest error behind ``exc`` (e.g. ``ConnectError``), for
+    the log only: the name, never the message, which can carry addresses.
+    """
+    root = exc
+    while root.__cause__ is not None:
+        root = root.__cause__
+    return type(root).__name__ if root is not exc else None
+
+
 def _check_status(page: FetchedPage) -> None:
     status = page.status
     if status == 200:
@@ -142,20 +152,27 @@ class LyricsExtractor:
         """Lyrics of the song at ``url``. Raises ``ExtractionError``."""
         started = time.perf_counter()
         code = "ok"
+        cause: str | None = None
         try:
             return await self._extract(url)
         except ExtractionError as exc:
             code = exc.code
+            # Why Letras couldn't be reached (DNS, refused or reset connection,
+            # TLS…) is the one thing the code alone doesn't tell an operator.
+            if code.startswith("upstream_"):
+                cause = _cause(exc)
             raise
         except Exception as exc:
             code = "extraction_failed"
             log.exception("lyrics.extract_failed provider=%s", PROVIDER)
             raise ExtractionError(code) from exc
         finally:
-            # No URL and no lyrics in the log: provider, outcome and time only.
+            # No URL and no lyrics in the log: provider, outcome, the failing
+            # error's class name and time only.
             log.info(
-                "lyrics.extract provider=%s code=%s duration_ms=%d",
-                PROVIDER, code, (time.perf_counter() - started) * 1000,
+                "lyrics.extract provider=%s code=%s%s duration_ms=%d",
+                PROVIDER, code, f" cause={cause}" if cause else "",
+                (time.perf_counter() - started) * 1000,
             )
 
     async def _extract(self, url: str) -> ExtractedLyrics:

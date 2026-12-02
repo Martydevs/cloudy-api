@@ -167,7 +167,7 @@ async def create_lyrics_pptx_batch(
         )
 
     # Strictly sequential: one parse/LLM call/render at a time keeps memory flat
-    # on the small Render instance and doesn't burst the shared LLM. The LLM
+    # on the small instance and doesn't burst the shared LLM. The LLM
     # shares one deadline across the batch; songs past it use the fallback
     # grouping, so a slow LLM can't push the response past the caller's timeout.
     loop = asyncio.get_running_loop()

@@ -456,6 +456,25 @@ def test_network_failures_map_to_a_stable_code(
     assert "10.0.0.1" not in r.text
 
 
+def test_logs_the_class_of_a_network_failure_but_not_its_message(
+    client: TestClient, upstream: Upstream, caplog: pytest.LogCaptureFixture
+) -> None:
+    upstream.page("/a/b/", httpx.ConnectError("connection reset by 10.0.0.1"))
+    upstream.page("/a/c/", httpx.Response(503, headers=HTML))
+
+    with caplog.at_level(logging.INFO, logger="cloudy_api"):
+        post(client, "https://www.letras.com/a/b/")
+        post(client, "https://www.letras.com/a/c/")
+
+    lines = [r.getMessage() for r in caplog.records if r.name.endswith("lyrics_extractor")]
+    assert [line.split(" duration_ms=")[0] for line in lines] == [
+        "lyrics.extract provider=letras code=upstream_unavailable cause=ConnectError",
+        # An HTTP status is not an exception: nothing to name.
+        "lyrics.extract provider=letras code=upstream_unavailable",
+    ]
+    assert "10.0.0.1" not in "\n".join(lines)
+
+
 def test_dns_failure_is_unavailable(client: TestClient, upstream: Upstream) -> None:
     async def failing(host: str) -> list[str]:
         raise OSError("Name or service not known")
