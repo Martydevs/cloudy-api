@@ -36,7 +36,7 @@ on Railway.
 Every route lives under `/api` (no version prefix); `/healthz`, `/docs` and
 `/openapi.json` stay at the root. All `/api/*` routes need the `X-API-Key` header,
 except the signed file route. The old `/v1` and `/v2` paths return `404`.
-For the Nuxt side, see [NUXT_INTEGRATION.md](NUXT_INTEGRATION.md).
+For the Nuxt side, see [Nuxt integration](#nuxt-integration).
 
 | Method | Path | Notes |
 |---|---|---|
@@ -435,6 +435,10 @@ If the Python 3.15 image breaks (missing wheels), switch the Dockerfile to
 
 ## Nuxt integration
 
-See [NUXT_INTEGRATION.md](NUXT_INTEGRATION.md): configuration, the server-route
-proxy (the API key stays on the Nuxt server), TypeScript types, the job polling and
-download flow, lyrics downloads, and how to handle every error code.
+The Nuxt app calls this service from its server routes only, so the API key stays on
+the Nuxt server. The contract for every route (request and response schemas, error
+codes) is in the Scalar docs at `/docs` and in `/openapi.json`.
+
+`POST /api/lyrics/extract` replaces the Apify lyrics crawl on the Nuxt side: send the
+Letras song link and store the returned `stanzas`. The request, response and every
+error code are described in [Lyrics extraction](#lyrics-extraction).
