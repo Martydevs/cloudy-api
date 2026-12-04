@@ -47,6 +47,8 @@ def make_settings(tmp_path: Path) -> Callable[..., Settings]:
             "work_dir": tmp_path / "work",
             # Engine-probe fallback unless a test opts into the Data API.
             "youtube_data_api_key": None,
+            # No fallback engine unless a test opts in (ignores a key in the shell).
+            "rapidapi_key": None,
             "_env_file": None,
         }
         values.update(overrides)

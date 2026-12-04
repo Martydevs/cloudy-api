@@ -16,11 +16,12 @@ from scalar_fastapi import get_scalar_api_reference
 from .config import Settings, get_settings
 from .middleware import BodySizeLimitMiddleware
 from .routers import jobs, lyrics, videos
-from .services.downloader import VideoDownloader
+from .services.downloader import FallbackDownloader, VideoDownloader
 from .services.jobs import JobManager
 from .services.lyrics_arranger import LyricsArranger
 from .services.lyrics_extractor import LyricsExtractor
 from .services.pytubefix_downloader import PytubefixDownloader
+from .services.rapidapi_downloader import RapidApiDownloader
 from .services.youtube_api import YouTubeMetadata
 
 log = logging.getLogger("cloudy_api")
@@ -49,6 +50,13 @@ browser.
 
 Jobs live in memory: a `404` on a known job means it expired or the service
 restarted; create it again.
+
+Downloads use pytubefix. When `RAPIDAPI_KEY` is set and pytubefix fails on our
+side (`bot_check`, `download_failed`), the service retries through the RapidAPI
+`youtube86` API. That fallback is optional, spends RapidAPI quota (about 5–15
+requests per download; the free plan has 1,000 a month), fetches the media from
+`api.fileproxy.pro`, and makes MP3 from that file's AAC 128k audio. Formats and
+responses are the same either way.
 
 ## Getting lyrics
 
@@ -102,6 +110,9 @@ class Health(BaseModel):
     # YOUTUBE_DATA_API_KEY is set (metadata via the Data API, not the engine).
     # Informational only.
     youtube_api: bool
+    # RAPIDAPI_KEY is set (downloads fall back to RapidAPI youtube86 when
+    # pytubefix fails on our side). Informational only.
+    rapidapi_fallback: bool
 
 
 def check_dependencies(settings: Settings) -> Health:
@@ -112,6 +123,7 @@ def check_dependencies(settings: Settings) -> Health:
         pytubefix_version=PYTUBEFIX_VERSION,
         pytubefix_node=os.path.isfile(PYTUBEFIX_NODE_PATH),
         youtube_api=settings.youtube_data_api_key is not None,
+        rapidapi_fallback=settings.rapidapi_key is not None,
     )
 
 
@@ -129,8 +141,8 @@ def _configure_logging() -> None:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     health = check_dependencies(app.state.settings)
     log.info(
-        "startup pytubefix=%s ffmpeg=%s youtube_api=%s",
-        health.pytubefix_version, health.ffmpeg, health.youtube_api,
+        "startup pytubefix=%s ffmpeg=%s youtube_api=%s rapidapi_fallback=%s",
+        health.pytubefix_version, health.ffmpeg, health.youtube_api, health.rapidapi_fallback,
     )
     if health.status != "ok":
         log.warning("startup.missing_dependencies ffmpeg=%s", health.ffmpeg)
@@ -167,7 +179,12 @@ def create_app(
         redoc_url=None,
     )
     app.state.settings = settings
-    app.state.downloader = downloader or PytubefixDownloader(settings)
+    if downloader is None:
+        downloader = PytubefixDownloader(settings)
+        if settings.rapidapi_key is not None:
+            # Second engine, tried only when pytubefix fails on our side.
+            downloader = FallbackDownloader(downloader, RapidApiDownloader(settings))
+    app.state.downloader = downloader
     # Video metadata: YouTube Data API, with the engine's probe as fallback.
     app.state.metadata = metadata or YouTubeMetadata(settings)
     app.state.job_manager = JobManager(settings, app.state.downloader)
@@ -193,7 +210,8 @@ def create_app(
     )
     async def healthz() -> JSONResponse:
         """`200` when ffmpeg and ffprobe are installed, else `503` with `status:
-        "degraded"`. `pytubefix_node` and `youtube_api` are informational. Also
+        "degraded"`. `pytubefix_node`, `youtube_api` and `rapidapi_fallback` are
+        informational. Also
         handy to wake the service before a user starts a download.
         """
         health = check_dependencies(settings)

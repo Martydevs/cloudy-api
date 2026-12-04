@@ -12,9 +12,8 @@ video+audio and MP3 conversion run ffmpeg directly.
 
 import logging
 import shutil
-import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,25 +23,29 @@ from pytubefix import exceptions as pexc
 from ..config import Settings
 from ..schemas import Format, VideoInfo
 from .downloader import (
+    MP3_BITRATE,
     Cancelled,
     DownloaderError,
     DownloadResult,
+    FfmpegRunner,
     ProbeCache,
     ProgressCallback,
     _clean_message,
+    mp3_ffmpeg_args,
     not_downloadable_reason,
+    run_ffmpeg,
     watch_url,
 )
+
+# The ffmpeg helpers live in .downloader; these names stay importable from here.
+__all__ = ["MP3_BITRATE", "FfmpegRunner", "PytubefixDownloader", "run_ffmpeg"]
 
 log = logging.getLogger(__name__)
 
 DOWNLOAD_TIMEOUT_SECONDS = 60
 DOWNLOAD_RETRIES = 3
-MP3_BITRATE = "192k"
 AAC_BITRATE = "192k"
 _LIVE_ERRORS = (pexc.LiveStreamError, pexc.LiveStreamOffline, pexc.LiveStreamEnded)
-
-FfmpegRunner = Callable[[Sequence[str]], None]
 
 # isinstance checks in order: subclasses before their bases (everything below
 # derives from VideoUnavailable).
@@ -75,17 +78,6 @@ def map_pytubefix_error(exc: BaseException) -> DownloaderError:
         if isinstance(exc, types):
             return DownloaderError(code, message, client_error=client_error)
     return DownloaderError("download_failed", message, client_error=False)
-
-
-def run_ffmpeg(args: Sequence[str]) -> None:
-    try:
-        subprocess.run(args, check=True, capture_output=True)
-    except subprocess.CalledProcessError as exc:
-        stderr = exc.stderr.decode(errors="replace").strip().splitlines()
-        reason = stderr[-1] if stderr else f"exit code {exc.returncode}"
-        raise DownloaderError(
-            "download_failed", f"ffmpeg failed: {reason}"[:300], client_error=False
-        ) from exc
 
 
 class PytubefixDownloader:
@@ -269,10 +261,7 @@ class PytubefixDownloader:
             raise DownloaderError("format_unavailable", "No audio stream is available")
         tracker.phases = 1
         path = self._fetch(source, dest, f"{video_id}.source", tracker, parts)
-        self._run_ffmpeg(
-            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(path),
-             "-vn", "-c:a", "libmp3lame", "-b:a", MP3_BITRATE, str(output)]
-        )
+        self._run_ffmpeg(mp3_ffmpeg_args(path, output))
 
     def _fetch(
         self, stream: Any, dest: Path, stem: str, tracker: "_PhaseProgress", parts: list[Path]

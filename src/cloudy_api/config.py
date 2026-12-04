@@ -74,11 +74,35 @@ class Settings(BaseSettings):
     # urllib proxy (the YouTube Data API client uses httplib2, not that opener).
     pytubefix_proxy: SecretStr | None = None
 
+    # Fallback download engine: the RapidAPI "youtube86" API, used only when
+    # pytubefix fails on our side (bot_check / download_failed). Unset → no
+    # fallback. Every API call counts against the RapidAPI quota, status polls
+    # included.
+    rapidapi_key: SecretStr | None = None
+    rapidapi_youtube_host: str = "youtube86.p.rapidapi.com"
+    # Per API call (links, convert, status).
+    rapidapi_timeout_seconds: float = Field(default=30, gt=0)
+    rapidapi_poll_seconds: float = Field(default=8, gt=0)
+    # How long to wait for one conversion task.
+    rapidapi_convert_timeout_seconds: float = Field(default=300, gt=0)
+    # Host suffixes the converted media may be downloaded from (https only).
+    rapidapi_media_hosts: Annotated[list[str], NoDecode] = ["fileproxy.pro", "googlevideo.com"]
+
     @field_validator("allowed_origins", mode="before")
     @classmethod
     def _split_origins(cls, value: object) -> object:
         if isinstance(value, str):
             return [o.strip().rstrip("/") for o in value.split(",") if o.strip()]
+        return value
+
+    @field_validator("rapidapi_media_hosts", mode="before")
+    @classmethod
+    def _split_media_hosts(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.split(",")
+        if isinstance(value, list):
+            hosts = [h.strip().lower().strip(".") for h in value if isinstance(h, str)]
+            return [h for h in hosts if h]
         return value
 
     @field_validator("public_base_url", mode="before")
@@ -89,7 +113,7 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "pytubefix_proxy", "openrouter_api_key", "youtube_data_api_key",
+        "pytubefix_proxy", "openrouter_api_key", "youtube_data_api_key", "rapidapi_key",
         mode="before",
     )
     @classmethod

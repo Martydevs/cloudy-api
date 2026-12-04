@@ -26,6 +26,8 @@ on Railway.
   - MP3 converts the best audio stream at 192 kbps.
 - Video metadata comes from the YouTube Data API v3 when `YOUTUBE_DATA_API_KEY` is
   set. See [Video metadata](#video-metadata-youtube-data-api).
+- Optionally, a second engine (the RapidAPI `youtube86` API) takes over when pytubefix
+  fails on our side. See [Fallback engine](#fallback-engine-rapidapi-youtube86).
 - Jobs are async: create → poll → the browser downloads the file directly from
   the service through a short-lived HMAC-signed URL.
 - One instance, one worker, in-memory job store, files in a temp dir with a TTL.
@@ -40,7 +42,7 @@ For the Nuxt side, see [Nuxt integration](#nuxt-integration).
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/healthz` | `{status, ffmpeg, pytubefix_version, pytubefix_node, youtube_api}`. No auth. `503` (`status: "degraded"`) when ffmpeg or ffprobe is missing. `pytubefix_node` (pytubefix's bundled Node.js is present) and `youtube_api` (`YOUTUBE_DATA_API_KEY` set) are informational and never cause a `503`. |
+| GET | `/healthz` | `{status, ffmpeg, pytubefix_version, pytubefix_node, youtube_api, rapidapi_fallback}`. No auth. `503` (`status: "degraded"`) when ffmpeg or ffprobe is missing. `pytubefix_node` (pytubefix's bundled Node.js is present), `youtube_api` (`YOUTUBE_DATA_API_KEY` set) and `rapidapi_fallback` (`RAPIDAPI_KEY` set) are informational and never cause a `503`. |
 | GET | `/api/videos/{video_id}` | Title, duration, thumbnail, channel, `available_heights`, `downloadable`, `reason` (`too_long`, `live`, `unknown_duration`). See [Video metadata](#video-metadata-youtube-data-api). |
 | POST | `/api/jobs` | `{video_ids: [1..10], format: "mp4_720" \| "mp4_1080" \| "mp3"}` → `202 {job_id, status}`. `422` for bad/too-long/unavailable videos, `429` when the queue is full. |
 | GET | `/api/jobs/{job_id}` | `status` (`queued\|running\|zipping\|done\|failed\|expired`), `progress`, `items[]`, and once done `download_url`, `filename`, `size_bytes`, `expires_at`. |
@@ -87,6 +89,38 @@ bot check on Railway. Downloads still go through pytubefix.
 Getting a key: Google Cloud console → APIs & Services → enable **YouTube Data API v3**
 → Credentials → Create API key → restrict it to that API.
 
+## Fallback engine (RapidAPI youtube86)
+
+Optional. With `RAPIDAPI_KEY` set, a download that pytubefix fails **on our side**
+(`bot_check` or `download_failed`) is retried through the RapidAPI
+`youtube86` API. Routes, formats and the jobs API stay the
+same; without the key nothing changes.
+
+- It never runs for problems with the video itself (private, age-restricted, live,
+  no matching format…), for a cancelled job, or when ffmpeg is missing.
+- How it works: `POST /api/youtube/links` lists the MP4 sources, `GET /convert?i=…`
+  starts a conversion task, and `GET /status/{taskId}` is polled until it gives a
+  download link. The file is then downloaded from **`api.fileproxy.pro`**, a third
+  party that serves the media. Only `https` hosts matching `RAPIDAPI_MEDIA_HOSTS`
+  are accepted.
+- MP4 arrives as H.264 + AAC, ready to serve (no ffmpeg merge). **MP3 is converted
+  from that file's AAC 128k audio** (the API has no audio-only option), using the
+  smallest converted file.
+- **Quota:** every API call counts, each status poll included. One download costs
+  about 5–15 requests, so the free plan (1,000 requests a month) covers roughly
+  100–200 fallback downloads. A longer `RAPIDAPI_POLL_SECONDS` spends fewer
+  requests but notices a finished conversion later. When the quota runs out (`429`)
+  the job fails with pytubefix's original error.
+- If both engines fail, the job reports pytubefix's error, unless the fallback
+  found that the video doesn't exist (`unavailable`). The API can't tell a private
+  video from a deleted one.
+- Logs: `download.fallback video_id=… code=…` when the fallback starts,
+  `download.fallback_failed` when it fails too, `rapidapi.auth` for a rejected key.
+  `/healthz` shows `rapidapi_fallback`.
+- Not yet verified from Railway. To check it there: set `RAPIDAPI_KEY`, force
+  pytubefix to fail (for example a temporary bad `PYTUBEFIX_PROXY`) and run one job
+  each for `mp4_720`, `mp4_1080` and `mp3`.
+
 ## Configuration
 
 Copy `.env.example` to `.env`.
@@ -116,6 +150,12 @@ Copy `.env.example` to `.env`.
 | `PUBLIC_BASE_URL` | `RENDER_EXTERNAL_URL` | Base for `download_url`; falls back to the request URL. |
 | `PYTUBEFIX_CLIENT` | `MWEB` | pytubefix YouTube client (`MWEB`, `WEB_KIDS`, `IOS_KIDS`, `WEB`, `TV`, …; case-insensitive). See the client test notes in [When downloads start failing](#when-downloads-start-failing). |
 | `PYTUBEFIX_PROXY` | — | Optional proxy URL for YouTube downloads. pytubefix installs it as the process-wide `urllib` proxy (the YouTube Data API and LLM clients don't use it). |
+| `RAPIDAPI_KEY` | — | RapidAPI key subscribed to `youtube86`. Unset → no fallback engine. See [Fallback engine](#fallback-engine-rapidapi-youtube86). |
+| `RAPIDAPI_YOUTUBE_HOST` | `youtube86.p.rapidapi.com` | |
+| `RAPIDAPI_TIMEOUT_SECONDS` | `30` | Per fallback API call (links, convert, status). |
+| `RAPIDAPI_POLL_SECONDS` | `8` | Wait between conversion status polls; each poll costs one request. |
+| `RAPIDAPI_CONVERT_TIMEOUT_SECONDS` | `300` | How long to wait for one conversion task. |
+| `RAPIDAPI_MEDIA_HOSTS` | `fileproxy.pro,googlevideo.com` | Comma-separated host suffixes the fallback may download media from (`https` only). |
 
 Old `YTDLP_*` variables are ignored and can be deleted.
 
@@ -178,7 +218,11 @@ bun run coverage:html   # same, plus an HTML report in htmlcov/
   pytubefix's `YouTube` object and the ffmpeg runner. `test_routes_lyrics_extract.py`
   stands in for Letras with an `httpx.MockTransport` and a fake DNS resolver
   (`LyricsExtractor(settings, transport=..., resolver=...)`); its pages are synthetic,
-  never real lyrics.
+  never real lyrics. `test_rapidapi_downloader.py` does the same for the RapidAPI
+  fallback engine, with a fake clock and ffmpeg runner.
+- `tests/integration/` holds live tests marked `integration`, which the default run
+  leaves out. `RAPIDAPI_KEY=... uv run pytest -m integration --no-cov` downloads one
+  video through the fallback engine and spends about 10–30 requests of quota.
 - Every test gets its own `tmp_path` as `WORK_DIR`; clocks and the cleanup sleep
   are injected, so no test waits on real time.
 - Coverage is line + branch, configured in `pyproject.toml`. The run fails below 90%.
@@ -394,6 +438,7 @@ which the image's `CMD` already uses.
    | `PUBLIC_BASE_URL` | `https://${{RAILWAY_PUBLIC_DOMAIN}}` |
    | `OPENROUTER_API_KEY` | optional (lyrics LLM arrangement) |
    | `YOUTUBE_DATA_API_KEY` | recommended: video metadata without the bot check (see [Video metadata](#video-metadata-youtube-data-api)) |
+   | `RAPIDAPI_KEY` | optional: second download engine when pytubefix fails (see [Fallback engine](#fallback-engine-rapidapi-youtube86)) |
 
    The limits in `.env.example` all have defaults; override only what you need.
 3. Settings → Networking → **Generate Domain**.
@@ -416,7 +461,8 @@ broken image fails to build.
 2. "Sign in to confirm you're not a bot" (`bot_check`): the datacenter IP got
    flagged. The levers are `PYTUBEFIX_CLIENT` and `PYTUBEFIX_PROXY`; a residential
    proxy is the reliable fix. Set `YOUTUBE_DATA_API_KEY` too, so metadata calls
-   don't add to the traffic YouTube sees. Client test from Railway (2026-11-09,
+   don't add to the traffic YouTube sees. `RAPIDAPI_KEY` adds a second engine for
+   these failures (see [Fallback engine](#fallback-engine-rapidapi-youtube86)). Client test from Railway (2026-11-09,
    video info + MP4 download):
    - `MWEB` (default): worked for every video at first, then got `bot_check` on
      most videos after ~60 test requests (the IP seems to get flagged by heavy

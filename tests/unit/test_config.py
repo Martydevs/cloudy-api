@@ -24,6 +24,12 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
         "PYTUBEFIX_CLIENT",
         "PYTUBEFIX_PROXY",
         "YOUTUBE_DATA_API_KEY",
+        "RAPIDAPI_KEY",
+        "RAPIDAPI_YOUTUBE_HOST",
+        "RAPIDAPI_TIMEOUT_SECONDS",
+        "RAPIDAPI_POLL_SECONDS",
+        "RAPIDAPI_CONVERT_TIMEOUT_SECONDS",
+        "RAPIDAPI_MEDIA_HOSTS",
     ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
@@ -49,6 +55,12 @@ def test_defaults(clean_env: pytest.MonkeyPatch) -> None:
     assert s.pytubefix_client == "MWEB"
     assert s.pytubefix_proxy is None
     assert s.youtube_data_api_key is None
+    assert s.rapidapi_key is None
+    assert s.rapidapi_youtube_host == "youtube86.p.rapidapi.com"
+    assert s.rapidapi_timeout_seconds == 30
+    assert s.rapidapi_poll_seconds == 8
+    assert s.rapidapi_convert_timeout_seconds == 300
+    assert s.rapidapi_media_hosts == ["fileproxy.pro", "googlevideo.com"]
 
 
 def test_env_parsing(clean_env: pytest.MonkeyPatch) -> None:
@@ -188,3 +200,48 @@ def test_unknown_pytubefix_client_fails(clean_env: pytest.MonkeyPatch) -> None:
 def test_pytubefix_client_accepts_non_string_passthrough(clean_env: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError):
         Settings(api_key="k", signing_secret="s", pytubefix_client=1, _env_file=None)
+
+
+# ----------------------------------------------------------------- rapidapi
+def test_rapidapi_settings_from_env(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("RAPIDAPI_KEY", "rapid-secret")
+    clean_env.setenv("RAPIDAPI_YOUTUBE_HOST", "other.p.rapidapi.com")
+    clean_env.setenv("RAPIDAPI_TIMEOUT_SECONDS", "12.5")
+    clean_env.setenv("RAPIDAPI_POLL_SECONDS", "4")
+    clean_env.setenv("RAPIDAPI_CONVERT_TIMEOUT_SECONDS", "120")
+    clean_env.setenv("RAPIDAPI_MEDIA_HOSTS", " FileProxy.pro , .cdn.example.com,, ")
+    s = Settings(api_key="k", signing_secret="s", _env_file=None)
+    assert s.rapidapi_key is not None
+    assert s.rapidapi_key.get_secret_value() == "rapid-secret"
+    assert "rapid-secret" not in repr(s)
+    assert s.rapidapi_youtube_host == "other.p.rapidapi.com"
+    assert s.rapidapi_timeout_seconds == 12.5
+    assert s.rapidapi_poll_seconds == 4
+    assert s.rapidapi_convert_timeout_seconds == 120
+    assert s.rapidapi_media_hosts == ["fileproxy.pro", "cdn.example.com"]
+
+
+def test_empty_rapidapi_key_means_no_fallback(clean_env: pytest.MonkeyPatch) -> None:
+    clean_env.setenv("RAPIDAPI_KEY", " ")
+    assert Settings(api_key="k", signing_secret="s", _env_file=None).rapidapi_key is None
+
+
+def test_rapidapi_media_hosts_accept_a_list(clean_env: pytest.MonkeyPatch) -> None:
+    s = Settings(
+        api_key="k", signing_secret="s", rapidapi_media_hosts=["A.example", " ", 7], _env_file=None
+    )
+    assert s.rapidapi_media_hosts == ["a.example"]
+
+
+def test_rapidapi_media_hosts_reject_other_types(clean_env: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValidationError):
+        Settings(api_key="k", signing_secret="s", rapidapi_media_hosts=5, _env_file=None)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["rapidapi_timeout_seconds", "rapidapi_poll_seconds", "rapidapi_convert_timeout_seconds"],
+)
+def test_rapidapi_durations_must_be_positive(clean_env: pytest.MonkeyPatch, name: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(api_key="k", signing_secret="s", _env_file=None, **{name: 0})

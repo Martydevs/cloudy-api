@@ -38,8 +38,8 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra --strict-markers --cov=cloudy_api --cov-branch --cov-report=term-missing --cov-report=xml"
-markers = ["integration: real pytubefix/ffmpeg/network; excluded by default"]
+addopts = "-ra --strict-markers -m 'not integration' --cov=cloudy_api --cov-branch --cov-report=term-missing --cov-report=xml"
+markers = ["integration: real network/ffmpeg/RapidAPI quota; excluded by default"]
 
 [tool.coverage.run]
 source = ["cloudy_api"]

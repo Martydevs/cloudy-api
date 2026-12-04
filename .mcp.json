@@ -7,6 +7,17 @@
     "reference-langchain": {
       "type": "http",
       "url": "https://reference.langchain.com/mcp"
+    },
+    "RapidAPI Hub - youtube": {
+      "command": "npx",
+      "args": [
+        "mcp-remote",
+        "https://mcp.rapidapi.com",
+        "--header",
+        "x-api-host: youtube86.p.rapidapi.com",
+        "--header",
+        "x-api-key: ${RAPIDAPI_KEY}"
+      ]
     }
   }
 }

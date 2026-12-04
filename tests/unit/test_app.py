@@ -10,7 +10,9 @@ from cloudy_api import cli
 from cloudy_api import main as main_module
 from cloudy_api.config import Settings
 from cloudy_api.main import check_dependencies, create_app
+from cloudy_api.services.downloader import FallbackDownloader
 from cloudy_api.services.pytubefix_downloader import PytubefixDownloader
+from cloudy_api.services.rapidapi_downloader import RapidApiDownloader
 from cloudy_api.services.youtube_api import YouTubeMetadata
 
 FFMPEG_TOOLS = {"ffmpeg", "ffprobe"}
@@ -51,7 +53,27 @@ def test_healthz_all_dependencies(client: TestClient, monkeypatch: pytest.Monkey
         "pytubefix_version": main_module.PYTUBEFIX_VERSION,
         "pytubefix_node": True,
         "youtube_api": False,
+        "rapidapi_fallback": False,
     }
+
+
+@pytest.mark.usefixtures("node_present")
+def test_healthz_reports_rapidapi_fallback_without_changing_status(
+    make_settings: Callable[..., Settings],
+    fake_downloader: FakeDownloader,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app(make_settings(rapidapi_key="rapid-key"), downloader=fake_downloader)  # type: ignore[arg-type]
+    with TestClient(app) as client:
+        patch_which(monkeypatch, FFMPEG_TOOLS)
+        r = client.get("/healthz")
+        assert r.status_code == 200
+        assert r.json()["rapidapi_fallback"] is True
+        assert "rapid-key" not in r.text
+        patch_which(monkeypatch, set())
+        r = client.get("/healthz")
+        assert r.status_code == 503
+        assert r.json()["rapidapi_fallback"] is True
 
 
 @pytest.mark.usefixtures("node_present")
@@ -240,7 +262,8 @@ def test_lifespan_logs_dependency_report(
         pass
     messages = [r.message for r in caplog.records]
     assert (
-        f"startup pytubefix={main_module.PYTUBEFIX_VERSION} ffmpeg=True youtube_api=False"
+        f"startup pytubefix={main_module.PYTUBEFIX_VERSION} ffmpeg=True youtube_api=False "
+        "rapidapi_fallback=False"
         in messages
     )
     assert not any("missing_dependencies" in m or "node_missing" in m for m in messages)
@@ -277,6 +300,26 @@ def test_create_app_defaults(
     assert app.state.metadata.enabled is False
 
 
+def test_create_app_wraps_the_engine_when_the_rapidapi_key_is_set(
+    monkeypatch: pytest.MonkeyPatch, make_settings: Callable[..., Settings]
+) -> None:
+    settings = make_settings(rapidapi_key="rapid-key")
+    monkeypatch.setattr(main_module, "get_settings", lambda: settings)
+    app = create_app()
+    downloader = app.state.downloader
+    assert isinstance(downloader, FallbackDownloader)
+    assert isinstance(downloader.primary, PytubefixDownloader)
+    assert isinstance(downloader.fallback, RapidApiDownloader)
+    assert app.state.job_manager.downloader is downloader
+
+
+def test_create_app_keeps_an_injected_downloader(
+    make_settings: Callable[..., Settings], fake_downloader: FakeDownloader
+) -> None:
+    app = create_app(make_settings(rapidapi_key="rapid-key"), downloader=fake_downloader)  # type: ignore[arg-type]
+    assert app.state.downloader is fake_downloader
+
+
 @pytest.mark.usefixtures("node_present")
 def test_check_dependencies_reports_version(
     monkeypatch: pytest.MonkeyPatch, settings: Settings
@@ -288,6 +331,7 @@ def test_check_dependencies_reports_version(
         "pytubefix_version": main_module.PYTUBEFIX_VERSION,
         "pytubefix_node": True,
         "youtube_api": False,
+        "rapidapi_fallback": False,
     }
 
 
