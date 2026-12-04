@@ -117,7 +117,7 @@ same; without the key nothing changes.
 - Logs: `download.fallback video_id=… code=…` when the fallback starts,
   `download.fallback_failed` when it fails too, `rapidapi.auth` for a rejected key.
   `/healthz` shows `rapidapi_fallback`.
-- Not yet verified from Railway. To check it there: set `RAPIDAPI_KEY`, force
+- Enabled on Railway and reported working there (2026-12-04). To re-check it: force
   pytubefix to fail (for example a temporary bad `PYTUBEFIX_PROXY`) and run one job
   each for `mp4_720`, `mp4_1080` and `mp3`.
 
